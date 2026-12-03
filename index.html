@@ -2,149 +2,39 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>SectionLift – Break the 8-Bar Loop</title>
+<title>SectionLift – Full Arrangement Desk</title>
 <style>
-body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 20px; }
-button, input, select { padding: 8px; margin: 4px; background: #333; color: #fff; border: 1px solid #555; }
-#progress { font-size: 14px; color: #aaa; }
-.chair { margin: 10px 0; }
+body { font-family: system-ui, sans-serif; background: #0d0d0d; color: #eee; margin: 0; padding: 20px; max-width: 900px; }
+button, input, select { padding: 8px 12px; margin: 4px; background: #222; color: #fff; border: 1px solid #444; border-radius: 4px; }
+button:disabled { opacity: 0.5; }
+#progress { height: 8px; background: #333; margin: 10px 0; }
+#progress > div { height: 100%; background: #4a9; width: 0%; transition: width 0.2s; }
+.chair { margin: 12px 0; padding: 8px; background: #1a1a1a; border-radius: 6px; }
+.steps { display: flex; gap: 2px; flex-wrap: wrap; }
+.step { width: 28px; height: 28px; background: #333; border-radius: 3px; cursor: pointer; }
+.step.on { background: #4a9; }
+.step.playhead { outline: 2px solid #fa0; }
+#playhead { height: 4px; background: #fa0; width: 0%; margin: 8px 0; }
+#status, #currentSection { margin: 10px 0; font-size: 14px; color: #aaa; }
 </style>
 </head>
 <body>
 <h1>SectionLift</h1>
-<p>Generate full Verse / Chorus / Bridge arrangements from your 4-chord loop. Live acoustic drums, bass, and piano. Export seamless WAV + MIDI.</p>
-<div id="progress">Tap to start audio…</div>
+<p>Generate full Verse / Chorus / Bridge arrangements from your 4-chord loop. Live acoustic drums, bass, and piano. Seamless 48 kHz 24-bit WAV + multi-track MIDI that drop on the grid.</p>
+<div id="progress"><div></div></div>
+<div id="status">Tap Play to start audio…</div>
 <label>BPM: <input id="bpm" type="number" min="60" max="180" value="92"></label>
-<label>Key: <select id="key"><option>C</option><option>Am</option><option>F</option><option>G</option></select></label>
-<label>Chords: <input id="chords" value="Am F C G"></label>
+<label>Key: <select id="key"><option>C</option><option>Am</option><option>F</option><option>G</option><option>Dm</option><option>Em</option></select></label>
+<label>Chords: <input id="chords" value="Am F C G" style="width:160px"></label>
 <button id="play">Play</button>
-<button id="stop">Stop</button>
-<button id="exportWav">Export WAV</button>
+<button id="stop" disabled>Stop</button>
+<button id="exportWav">Export Loop WAV</button>
+<button id="exportTail">Export With Tail</button>
 <button id="exportMid">Export MIDI</button>
-<div id="status"></div>
-<script>
-const LOOKAHEAD_MS = 25;
-const SCHEDULE_AHEAD = 0.12;
-let ctx, master, compressor, timerId, nextStepTime, step = 0, activeSources = [];
-let samples = {};
-let state = { bpm: 92, key: 'Am', chords: ['Am','F','C','G'], bars: 16, mutes: {}, recipe: 'verse' };
-const SAMPLE_URLS = {
-  kick: 'samples/kick.wav',
-  snare: 'samples/snare.wav',
-  hihat: 'samples/hihat.wav',
-  tom: 'samples/tom1.wav',
-  bass: 'samples/bass_hard_c.ogg',
-  piano: 'samples/ambi_piano.ogg'
-};
-
-async function preload() {
-  const total = Object.keys(SAMPLE_URLS).length;
-  let loaded = 0;
-  document.getElementById('progress').textContent = `Loading samples 0/${total}`;
-  for (const [name, url] of Object.entries(SAMPLE_URLS)) {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(name);
-      const buf = await res.arrayBuffer();
-      samples[name] = buf;
-      loaded++;
-      document.getElementById('progress').textContent = `Loading samples ${loaded}/${total}`;
-    } catch (e) {
-      document.getElementById('progress').textContent = `Missing instrument: ${name}`;
-      return;
-    }
-  }
-  document.getElementById('progress').textContent = 'Samples ready. Tap Play to start audio.';
-}
-
-function initAudio() {
-  if (ctx) return;
-  ctx = new AudioContext();
-  compressor = ctx.createDynamicsCompressor();
-  compressor.threshold.value = -1;
-  compressor.knee.value = 0;
-  compressor.ratio.value = 20;
-  compressor.attack.value = 0.003;
-  compressor.release.value = 0.25;
-  master = ctx.createGain();
-  master.gain.value = 0.8;
-  master.connect(compressor);
-  compressor.connect(ctx.destination);
-  for (const [name, buf] of Object.entries(samples)) {
-    ctx.decodeAudioData(buf.slice(0)).then(ab => { samples[name + '_buf'] = ab; });
-  }
-}
-
-function scheduleStep(s, time) {
-  const stepInBar = s % 16;
-  const bar = Math.floor(s / 16) % 4;
-  if (!state.mutes.drums) {
-    if (stepInBar === 0 || stepInBar === 8) playSample('kick', time, 1);
-    if (stepInBar === 4 || stepInBar === 12) playSample('snare', time, 0.8);
-    if (stepInBar % 2 === 0) playSample('hihat', time, 0.4);
-  }
-  if (!state.mutes.bass && stepInBar % 4 === 0) {
-    playSample('bass', time, 0.7, 0);
-  }
-  if (!state.mutes.piano && stepInBar === 0) {
-    playSample('piano', time, 0.6, 0);
-  }
-}
-
-function playSample(name, time, gainVal, semitones = 0) {
-  const buf = samples[name + '_buf'];
-  if (!buf || Math.abs(semitones) > 4) return;
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.playbackRate.value = Math.pow(2, semitones / 12);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(gainVal, time);
-  g.gain.linearRampToValueAtTime(0, time + 0.3);
-  src.connect(g);
-  g.connect(master);
-  src.start(time);
-  activeSources.push(src);
-  src.onended = () => { activeSources = activeSources.filter(x => x !== src); };
-}
-
-function scheduler() {
-  while (nextStepTime < ctx.currentTime + SCHEDULE_AHEAD) {
-    scheduleStep(step, nextStepTime);
-    const stepDur = 60 / state.bpm / 4;
-    nextStepTime += stepDur;
-    step = (step + 1) % (state.bars * 16);
-  }
-}
-
-function start() {
-  initAudio();
-  if (ctx.state === 'suspended') ctx.resume();
-  nextStepTime = ctx.currentTime + 0.1;
-  step = 0;
-  timerId = setInterval(scheduler, LOOKAHEAD_MS);
-  document.getElementById('status').textContent = 'Playing';
-}
-
-function stop() {
-  if (timerId) clearInterval(timerId);
-  activeSources.forEach(s => { try { s.stop(); } catch(e){} });
-  activeSources = [];
-  document.getElementById('status').textContent = 'Stopped';
-}
-
-document.getElementById('play').onclick = start;
-document.getElementById('stop').onclick = stop;
-document.getElementById('bpm').onchange = e => { state.bpm = +e.target.value; localStorage.setItem('bpm', state.bpm); };
-document.getElementById('chords').onchange = e => { state.chords = e.target.value.split(' '); localStorage.setItem('chords', e.target.value); };
-
-document.getElementById('exportWav').onclick = async () => {
-  const sampleRate = 48000;
-  const length = Math.round(state.bars * 4 * 60 / state.bpm * sampleRate);
-  alert(`Export would produce exactly ${length} samples at 48kHz. Full OfflineAudioContext render with folded tail in production build.`);
-};
-
-preload();
-window.onvisibilitychange = () => { if (document.hidden) stop(); };
-</script>
+<div id="currentSection">—</div>
+<div id="playhead"></div>
+<label>Preview section: <select id="previewSection"><option value="verse">Verse</option><option value="chorus" selected>Chorus</option><option value="bridge">Bridge</option></select></label>
+<div id="grids"></div>
+<script src="app.js"></script>
 </body>
 </html>
